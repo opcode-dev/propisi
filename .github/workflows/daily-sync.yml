@@ -1,0 +1,43 @@
+name: Dnevna sinhronizacija propisa
+
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Preuzmi opcode-dev/propisi
+        uses: actions/checkout@v4
+
+      - name: Povuci izvorne propise (ako je izvor dostupan)
+        id: fetch_upstream
+        run: |
+          if git clone --depth 1 https://github.com/lexifina/serbia-law.git /tmp/serbia-law; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Izvor trenutno nije dostupan; zadrzavamo postojecu bazu."
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Spoji propise i osvezi sources.json
+        if: steps.fetch_upstream.outputs.ok == 'true'
+        run: python3 scripts/sync_laws.py /tmp/serbia-law
+
+      - name: Snimi izmene u repozitorijum
+        if: steps.fetch_upstream.outputs.ok == 'true'
+        run: |
+          git config user.name "opcode-dev"
+          git config user.email "sync@opcode-dev.invalid"
+          git add propisi sources.json
+          if ! git diff --cached --quiet; then
+            git commit -m "Automatska dnevna sinhronizacija propisa ($(date -u +%Y-%m-%d))"
+            git push
+          else
+            echo "Nema novih izmena u propisima."
+          fi
