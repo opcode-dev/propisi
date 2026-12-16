@@ -1,0 +1,107 @@
+name: Publish Propisi Release Package
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'propisi/**'
+      - '.github/workflows/publish-release.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build catalog.json, propisi.zip and version.json
+        run: |
+          python3 - << 'PY'
+          import json, os, re, zipfile
+          from datetime import datetime, timezone
+
+          sha = os.environ.get("GITHUB_SHA", "")
+          catalog = []
+
+          def extract_meta(rel_path, text):
+              title = ""
+              short_code = ""
+              category = ""
+              gazette = ""
+              summary = ""
+
+              fm = re.match(r'^\s*---\s*\r?\n([\s\S]*?)\r?\n---', text)
+              if fm:
+                  for line in fm.group(1).splitlines():
+                      if ':' in line:
+                          k, v = line.split(':', 1)
+                          k = k.strip().lower()
+                          v = v.strip().strip('"\'')
+                          if k in ('title', 'naziv', 'name') and v: title = v
+                          elif k in ('shortcode', 'short_code', 'skracenica', 'code') and v: short_code = v
+                          elif k in ('category', 'oblast', 'kategorija') and v: category = v
+                          elif k in ('officialgazette', 'official_gazette', 'sluzbeniglasnik', 'glasnik') and v: gazette = v
+                          elif k in ('summary', 'sazetak', 'opis') and v: summary = v
+
+              if not title:
+                  for line in text.splitlines():
+                      s = line.strip()
+                      if s.startswith('# ') and not s.startswith('##'):
+                          title = s[2:].strip()
+                          break
+
+              if not title:
+                  base = os.path.splitext(os.path.basename(rel_path))[0].replace('-', ' ').replace('_', ' ').strip()
+                  title = base[:1].upper() + base[1:] if base else rel_path
+
+              return {
+                  "title": title,
+                  "shortCode": short_code,
+                  "category": category,
+                  "officialGazette": gazette,
+                  "summary": summary,
+                  "path": rel_path.replace("\\", "/")
+              }
+
+          files_to_zip = []
+          for root, _, files in os.walk("propisi"):
+              for fn in sorted(files):
+                  if fn.lower().endswith((".md", ".json")):
+                      full_path = os.path.join(root, fn)
+                      rel_path = os.path.relpath(full_path, ".").replace("\\", "/")
+                      files_to_zip.append((full_path, rel_path))
+                      with open(full_path, "r", encoding="utf-8", errors="ignore") as f:
+                          catalog.append(extract_meta(rel_path, f.read()))
+
+          with open("catalog.json", "w", encoding="utf-8") as f:
+              json.dump(catalog, f, ensure_ascii=False)
+
+          with zipfile.ZipFile("propisi.zip", "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+              zf.write("catalog.json", "catalog.json")
+              for full_path, rel_path in files_to_zip:
+                  zf.write(full_path, rel_path)
+
+          version_info = {
+              "sha": sha,
+              "updatedAt": datetime.now(timezone.utc).isoformat(),
+              "totalRegulations": len(catalog),
+              "zipSizeBytes": os.path.getsize("propisi.zip")
+          }
+          with open("version.json", "w", encoding="utf-8") as f:
+              json.dump(version_info, f, ensure_ascii=False, indent=2)
+          print("Built package:", version_info)
+          PY
+
+      - name: Publish to GitHub Release (latest)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if ! gh release view latest >/dev/null 2>&1; then
+            gh release create latest --title "Propisi (automatski paket)" --notes "Automatski generisan paket zakona i propisa za Lexa Desktop."
+          fi
+          gh release upload latest version.json catalog.json propisi.zip --clobber
