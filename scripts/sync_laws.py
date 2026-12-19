@@ -68,7 +68,141 @@ def parse_act(act_id: str, act_dir: Path) -> tuple[dict | None, str | None]:
         "inForce": in_force,
         "file": f"{act_id}.md",
     }
-    return meta, "\n".join(chunks)
+    rendered = "\n".join(chunks)
+    if act_id == "ustav":
+        rendered = format_ustav(rendered)
+    elif act_id == "kodeks-2010-96-69":
+        rendered = format_kodeks_sudija(rendered)
+    return meta, rendered
+
+_HOMOGLYPHS = str.maketrans("ABCEHKMOPTXYaecopxy", "АВСЕНКМОРТХУаесорху")
+
+def _norm_heading(s: str) -> str:
+    return re.sub(r"\s+", " ", s.strip()).translate(_HOMOGLYPHS)
+
+_USTAV_HEADINGS = {
+    _norm_heading(h) for h in [
+        "7. Судови",
+        "Начела судства",
+        "Уређење судова",
+        "Независност судија",
+        "Услови за избор судија",
+        "Сталност судијске функције",
+        "Непреместивост судија",
+        "Имунитет и неспојивост",
+        "Председник Врховног суда и председници судова",
+        "Високи савет судства",
+        "Надлежност Високог савета судства",
+        "Састав Високог савета судства",
+        "Мандат чланова Високог савета судства и председник и потпредседник Високог савета судства",
+        "Брисана је ознака за Одељак 8. и назив Одељка 8. (види Амандман XV - 115/2021-3)",
+        "Правно средство против одлуке Високог савета судства",
+        "Имунитет чланова Високог савета судства",
+        "8. Јавна тужилаштва",
+        "Положај",
+        "Брисана је ознака за Одељак 9. и назив Одељка 9. (види Амандман XVIII - 115/2021-3)",
+        "Одговорност",
+        "Обавезна упутства за поступање главног јавног тужиоца и јавних тужилаца",
+        "Избор и престанак функције Врховног јавног тужиоца и главног јавног тужиоца",
+        "Услови за избор главног јавног тужиоца и јавног тужиоца",
+        "Сталност функције јавног тужиоца",
+        "Високи савет тужилаштва",
+        "Надлежност Високог савета тужилаштва",
+        "Састав Високог савета тужилаштва",
+        "Мандат чланова Високог савета тужилаштва и председник и потпредседник Високог савета тужилаштва",
+        "Правно средство против одлуке Високог савета тужилаштва",
+        "Имунитет чланова Високог савета тужилаштва",
+        "Састав Уставног суда.",
+        "Начин одлучивања у Уставном суду.",
+    ]
+}
+
+def format_ustav(content: str) -> str:
+    if "# Члан 1." in content:
+        return content
+    parts = content.split("\n---\n", 1)
+    if len(parts) != 2:
+        return content
+    header, body = parts[0].strip(), parts[1].strip()
+
+    # Razdvoji clan 141 i clan 142 koji su u izvornom tekstu spojeni bez praznog reda
+    body = body.replace(
+        "Војска Србије је под демократском и цивилном контролом.\nО Војсци Србије доноси се закон.",
+        "Војска Србије је под демократском и цивилном контролом.\n\nО Војсци Србије доноси се закон."
+    )
+
+    raw_blocks = [b.strip() for b in re.split(r"\n\s*\n", body) if b.strip()]
+
+    preamble_lines = []
+    content_blocks = []
+    for b in raw_blocks:
+        if b.startswith("Полазећи од државне традиције"):
+            preamble_lines = [ln.strip() for ln in b.splitlines() if ln.strip()]
+        else:
+            content_blocks.append(b)
+
+    pending_headings = []
+    articles = []
+    art_num = 1
+    saw_165 = False
+
+    for b in content_blocks:
+        lines = [ln.strip() for ln in b.splitlines() if ln.strip()]
+        while lines:
+            nh = _norm_heading(lines[0])
+            if nh in _USTAV_HEADINGS:
+                pending_headings.append(lines.pop(0))
+            elif nh == _norm_heading("Члан 165а"):
+                lines.pop(0)
+            else:
+                break
+
+        if not lines:
+            continue
+
+        if saw_165:
+            label = "# Члан 165а."
+            saw_165 = False
+        else:
+            label = f"# Члан {art_num}."
+            if art_num == 165:
+                saw_165 = True
+            art_num += 1
+
+        chunk = []
+        if pending_headings:
+            chunk.extend(pending_headings)
+            pending_headings = []
+        chunk.append(label)
+        chunk.extend(lines)
+        articles.append("\n".join(chunk))
+
+    if len(articles) != 207:
+        raise RuntimeError(f"Neocekivan broj clanova Ustava: {len(articles)} (ocekivano 207)")
+
+    out = [header, "---"]
+    if preamble_lines:
+        out.append("## Преамбула\n" + "\n".join(preamble_lines))
+    out.extend(articles)
+    return "\n\n".join(out) + "\n"
+
+
+def format_kodeks_sudija(content: str) -> str:
+    if "# Тачка 1." in content:
+        return content
+    out_lines = []
+    for line in content.splitlines():
+        s = line.strip()
+        m = re.match(r"^([1-7])\.\s+([А-ЯЂЈЉЊЋЏ][А-ЯЂЈЉЊЋЏ\s,]+)$", s)
+        if m:
+            out_lines.append("")
+            out_lines.append(f"# Тачка {m.group(1)}. - {m.group(2).strip()}")
+        elif s == "Члан 3.":
+            out_lines.append('Одредба Одлуке о изменама ("Сл. гласник РС", бр. 90/2021) — чл. 3:')
+        else:
+            out_lines.append(line)
+    return "\n".join(out_lines).strip() + "\n"
+
 
 def main() -> None:
     if len(sys.argv) < 2:
